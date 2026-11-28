@@ -1,6 +1,6 @@
 module github.com/npillmayer/uax
 
-go 1.25
+go 1.27.4
 
 require (
 	github.com/cloudfoundry/jibber_jabber v0.0.0-20151120183258-bcc4c8345a21

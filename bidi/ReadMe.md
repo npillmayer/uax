@@ -56,7 +56,7 @@ Attention: Work in progress, not yet fully functional.
 
 ### Using the package from a client
 
-Import `github.com/npillmayer/uax/bidi`. The module currently requires Go 1.25.
+Import `github.com/npillmayer/uax/bidi`. The module currently requires Go 1.27.4.
 The client owns the original text and supplies one paragraph at a time through
 an `io.Reader`. Keep that text available: the package returns positions, not
 copies of the text. All public text positions are **UTF-8 byte offsets**, with
