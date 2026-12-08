@@ -218,12 +218,11 @@ func TestFlatten1(t *testing.T) {
 	tracer().Debugf("=====================================")
 	flat := flatten(rev, LeftToRight)
 	t.Logf("flat runs = %v", flat)
-	// [(R2L 5 15…20|R) (L2R 5 10…15|EN) (R2L 10 0…10|R) (L2R 15 20…35|L)
-	//  (R2L 1 35…36|RLI) (L2R 4 40…44|EN) (R2L 5 36…40|R 44…45|PDI) (L2R 5 45…50|L)]
-	if len(flat) != 8 {
-		t.Errorf("expected 8 runs, have %d", len(flat))
+	// Isolate delimiters occupy source bytes but do not produce visual runs.
+	if len(flat) != 6 {
+		t.Fatalf("expected 6 runs, have %d", len(flat))
 	}
-	if flat[4].Length != 1 || flat[4].Dir != RightToLeft {
+	if flat[4].Length != 4 || flat[4].Dir != RightToLeft {
 		t.Errorf("expected run 4 to be R2L, is %v", flat[4])
 	}
 }
@@ -498,10 +497,10 @@ func TestOrderCar2(t *testing.T) {
 	levels := ResolveParagraph(reader, nil, TestMode(true))
 	runs := levels.Reorder()
 	fmt.Printf("resulting runs       = %v\n", runs.Runs)
-	if len(runs.Runs) != 3 {
-		t.Errorf("expected 4 resulting runs, but have %d", len(runs.Runs))
+	if len(runs.Runs) != 2 {
+		t.Fatalf("expected 2 resulting runs, but have %d", len(runs.Runs))
 	}
-	// [(R2L 12 0…1|RLI 4…15|R) (L2R 3 1…4|L) (R2L 1 15…16|PDI)]
+	// [(R2L 11 4…15|R) (L2R 3 1…4|L)]
 	if runs.Runs[1].Length != 3 {
 		t.Errorf("expected L2R-run of length 3, is: %v", runs.Runs[1])
 	}
@@ -526,14 +525,14 @@ func TestOrderCar3(t *testing.T) {
 	//
 	runs := levels.Reorder()
 	t.Logf("resulting runs       = %v\n", runs.Runs)
-	if len(runs.Runs) != 7 {
-		t.Errorf("expected 7 resulting bidi runs, but have %d", len(runs.Runs))
+	if len(runs.Runs) != 5 {
+		t.Fatalf("expected 5 resulting bidi runs, but have %d", len(runs.Runs))
 	}
-	if runs.Runs[1].Length != 11 {
-		t.Errorf("expected R2L-run of length 11, is: %v", runs.Runs[1])
+	if runs.Runs[1].Length != 10 {
+		t.Errorf("expected R2L-run of length 10, is: %v", runs.Runs[1])
 	}
-	// [(L2R 11 0…11|L) (R2L 11 11…12|RLI 15…25|R) (L2R 3 12…15|L) (R2L 1 25…26|PDI)
-	//  (L2R 8 26…34|L) (R2L 9 34…43|RLI) (L2R 16 43…59|L)]
+	// [(L2R 11 0…11|L) (R2L 10 15…25|R) (L2R 11 12…15|L 26…34|L)
+	//  (R2L 7 35…42|R) (L2R 16 43…59|L)]
 	out := applyOrder([]byte(input), runs)
 	disp := display(out)
 	t.Logf("display              = \"%s\"\n", disp)

@@ -492,7 +492,7 @@ func flatten(scraps []scrap, embedding Direction) []Run {
 
 func extendRuns(s scrap, last Run, runs []Run, embedding Direction) (Run, []Run) {
 	tracer().Debugf("extendRuns(%v), last=%v, runs=%v", s, last, runs)
-	if s.len() == 0 { // important. must correlate to semantics of runappend()
+	if s.len() == 0 || isisolate(s) { // Controls affect ordering but are not rendered.
 		return last, runs
 	}
 	dir := directionFromBidiClass(s, embedding)
