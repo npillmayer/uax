@@ -13,9 +13,10 @@ import (
 // never closes or replaces that reader, even if it has read ahead into a later
 // scope. Text is buffered one scope at a time for aggregate analysis.
 type scopeInput struct {
-	reader *bufio.Reader
-	offset uint64
-	err    error // terminal input error; callers cannot resume after a failed scope
+	reader  *bufio.Reader
+	offset  uint64
+	invalid []uint64 // UTF-8 continuation bytes and the interior of CRLF
+	err     error    // terminal input error; callers cannot resume after a failed scope
 }
 
 type scopeBoundary struct{ from, to uint64 }
@@ -59,12 +60,16 @@ func (input *scopeInput) next() (result scannedScope, err error) {
 		}
 		start := input.offset
 		input.offset += uint64(size)
+		for at := start + 1; at < input.offset; at++ {
+			input.invalid = append(input.invalid, at)
+		}
 		props, _ := unicodebidi.LookupRune(r)
 		if props.Class() == unicodebidi.B {
 			if r == '\r' {
 				next, err := input.reader.Peek(1)
 				if len(next) == 1 && next[0] == '\n' {
 					_, _ = input.reader.ReadByte()
+					input.invalid = append(input.invalid, input.offset)
 					input.offset++
 				} else if err != nil && err != io.EOF {
 					return scannedScope{}, err
@@ -74,7 +79,7 @@ func (input *scopeInput) next() (result scannedScope, err error) {
 			scope.separator = scopeBoundary{start, input.offset}
 			return scope, nil
 		}
-		if uint64(len(scope.text))+uint64(size) > uint64(^charpos(0)) {
+		if uint64(len(scope.text))+uint64(size) > uint64(1<<32-1) {
 			return scannedScope{}, fmt.Errorf("bidi: scope at byte %d exceeds the supported 32-bit length", scope.from)
 		}
 		scope.text = append(scope.text, string(r)...)

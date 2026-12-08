@@ -138,10 +138,9 @@ func makeScrap(r rune, clz bidi.Class, pos charpos, length int) scrap {
 //
 // Attention:
 // The scanner should operate on one paragraph at a time, as required by UAX#9.
-// It will manage internal counters that may overflow when scanning complete texts.
-// As opposed to the generic scanner interface, which will handle character positions
-// as uint64, the bidi scanner has certain internal limits which have to fit into
-// uint32.
+// Resolution operates on one scope at a time. Aggregate scanning limits each
+// scope to 32-bit length; positions themselves are 64-bit so extracted lines
+// can retain offsets into a larger input.
 func (sc *bidiScanner) Scan(pipe chan<- scrap) {
 	var lookahead scrap
 	current := sc.initialOuterScrap(false)

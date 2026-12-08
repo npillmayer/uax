@@ -454,7 +454,56 @@ separating scopes is part of this API's contract. CSS continuation markup must
 be supplied at scope boundaries by the markup owner; literal Unicode isolates
 do not continue across separators.
 
-This is the analysis stage of the multi-scope API. Aggregate line extraction is
-planned for the next implementation stage; do not concatenate scope levels or
-use one resolved scope to reorder text across a separator. See
+Use `analysis.Line(from, to)` after line breaking to extract independent working
+levels in original-input coordinates. It validates ranges and UTF-8 boundaries,
+rejects endpoints inside CRLF, and returns `*bidi.ScopeBoundaryError` when a
+request crosses a scope boundary. The error's `Boundary` field identifies the
+first crossed boundary and can be inspected with `errors.As`.
+
+A line may include its terminating separator or omit it. Separators retain the
+base embedding direction but are omitted from logical shaping segments and
+visual runs. Empty requests are valid, including at EOF. At a shared boundary,
+an empty line uses the following scope's direction; at EOF it uses the final
+scope's direction, or the supplied direction for empty input.
+
+Extraction does not apply L1. Apply client-identified L1 intervals and reorder
+only the extracted working result. Each extraction is independent, so neither
+`Clone` nor reanalysis is needed for another layout attempt. See
 [the shared contract](../doc/BIDI-PARAGRAPHS.md).
+
+### Example: one layout paragraph with wrapping and empty lines
+
+For `"Go אבג  דה\n\nB"`, suppose the line breaker wraps after the two spaces at
+byte 11, in addition to the mandatory breaks. The resulting lines are `[0, 11)`,
+`[11, 16)`, `[16, 17)`, and `[17, 18)`:
+
+```go
+analysis, err := bidi.Analyze(strings.NewReader("Go אבג  דה\n\nB"), nil)
+if err != nil {
+    return err
+}
+lines := []struct{ from, to, resetFrom uint64 }{
+    {0, 11, 9}, {11, 16, 15}, {16, 17, 16}, {17, 18, 18},
+}
+var paragraphLines []*bidi.Ordering
+for _, span := range lines {
+    line, err := analysis.Line(span.from, span.to)
+    if err != nil {
+        return err
+    }
+    if err := line.ApplyL1(span.resetFrom, span.to); err != nil {
+        return err
+    }
+    paragraphLines = append(paragraphLines, line.Reorder())
+}
+// Create four line boxes from paragraphLines and assemble one vlist.
+// The third ordering has no runs: layout still supplies an empty line's metrics.
+```
+
+The reset intervals above are specific to this text. General clients identify
+them from original bidi classes. The final empty reset `[18, 18)` is a no-op.
+All offsets stay relative to the original input, including in returned run
+segments. The analysis retains invalid line-endpoint positions (UTF-8
+continuation bytes and CRLF interiors) for validation, without retaining a
+second source-text copy. Internal positions are 64-bit to support extracted
+lines beyond the first 4 GiB of aggregate input.

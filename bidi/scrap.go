@@ -6,7 +6,7 @@ import (
 	"golang.org/x/text/unicode/bidi"
 )
 
-type charpos uint32 // position of a character within a paragraph
+type charpos uint64 // position of a character within a paragraph
 
 // --- Scraps ----------------------------------------------------------------
 
@@ -31,11 +31,12 @@ type charpos uint32 // position of a character within a paragraph
 // The resulting scrap represents a text interval with left-to-right direction.
 
 type scrap struct {
-	bidiclz  bidi.Class // bidi character class of this scrap
-	l, r     charpos    // left and right bounds, r not included
-	context  dirContext // directional context
-	children [][]scrap  // may build up a tree of isolating run sequences
-	l1Reset  bool       // an L1-reset control retains its class but uses the paragraph direction
+	separator bool       // retained line boundary, excluded from shaping and visual runs
+	bidiclz   bidi.Class // bidi character class of this scrap
+	l, r      charpos    // left and right bounds, r not included
+	context   dirContext // directional context
+	children  [][]scrap  // may build up a tree of isolating run sequences
+	l1Reset   bool       // an L1-reset control retains its class but uses the paragraph direction
 }
 
 func (s scrap) String() string {
@@ -57,6 +58,7 @@ func (s *scrap) clear() {
 	s.bidiclz = cNULL
 	s.context = dirContext{}
 	s.children = nil
+	s.separator = false
 	s.l1Reset = false
 }
 
@@ -81,7 +83,7 @@ func (s *scrap) appendAllChildrenOf(other scrap) {
 
 // len returns the length in bytes for a scrap.
 func (s scrap) len() charpos {
-	if s.bidiclz == cNULL {
+	if s.bidiclz == cNULL || s.separator {
 		return 0
 	}
 	return s.r - s.l

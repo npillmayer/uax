@@ -138,7 +138,7 @@ func (rl *ResolvedLevels) LogicalSegments() iter.Seq[Segment] {
 func walkLogicalSegments(scraps []scrap, embedding Direction, yield func(Segment) bool) bool {
 	embedding = findEmbeddingDir(scraps, embedding)
 	for _, s := range scraps {
-		if isisolate(s) || s.bidiclz == cNULL {
+		if isisolate(s) || s.bidiclz == cNULL || s.separator {
 			continue
 		}
 		dir := directionFromBidiClass(s, embedding)
@@ -185,7 +185,7 @@ func walkLogicalSegments(scraps []scrap, embedding Direction, yield func(Segment
 // further or reordered independently.
 func (rl *ResolvedLevels) Split(at uint64, shift0 bool) (*ResolvedLevels, *ResolvedLevels) {
 	var prefix, suffix []scrap
-	// Compare before narrowing to charpos so a large cut cannot wrap around.
+	// A cut at or beyond the end leaves the whole input in the prefix.
 	if len(rl.scraps) > 0 && at >= uint64(rl.scraps[len(rl.scraps)-1].r) {
 		prefix = rl.scraps
 	} else {

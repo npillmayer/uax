@@ -108,3 +108,20 @@ errors and oversized scopes return an error without a partial analysis. The
 caller retains the source text; this stage stores resolved levels and separator
 metadata, not a second complete source-text copy. PR 3 must add any character-
 boundary information needed to validate line requests.
+
+## PR 3: independent line extraction
+
+`Analysis.Line(from, to) (*ResolvedLevels, error)` implements the agreed line
+contract. Every result owns its scrap tree, has input-relative coordinates,
+and can be reset and reordered independently. Empty lines retain position and
+base direction. Separator scraps retain interval ownership and base direction
+but are excluded from logical shaping segments and visual runs, even after L1.
+
+Crossing a scope boundary returns `*ScopeBoundaryError` with `From`, `To`, and
+`Boundary` fields. Other invalid endpoints/ranges return an error. Analysis
+records UTF-8 continuation positions and CRLF interiors during scanning for
+endpoint validation. It does not retain a second copy of the input text.
+Internal scrap positions are now 64-bit to prevent truncation when translating
+scope-local data into aggregate coordinates; the per-scope input limit remains
+32-bit. Extraction clones the selected scope and clips its tree, so its work
+and temporary storage are proportional to that scope's stored scraps.

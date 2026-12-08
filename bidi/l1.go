@@ -32,7 +32,7 @@ func (rl *ResolvedLevels) ApplyL1(from, to uint64) error {
 		start = uint64(rl.scraps[0].l)
 		end = uint64(rl.scraps[len(rl.scraps)-1].r)
 	}
-	// Validate before narrowing to charpos or modifying any backing slices.
+	// Validate before modifying any backing slices.
 	if from > to || from < start || to > end {
 		return fmt.Errorf("bidi: L1 interval [%d,%d) outside [%d,%d) or reversed", from, to, start, end)
 	}

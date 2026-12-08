@@ -12,6 +12,7 @@ import (
 // analysis with LeftToRight paragraph direction. Its iterators do not mutate it.
 type Analysis struct {
 	scopes    []resolvedScope
+	invalid   []uint64
 	length    uint64
 	direction Direction
 }
@@ -42,6 +43,7 @@ func Analyze(input io.Reader, markup OutOfLineBidiMarkup, opts ...Option) (*Anal
 	for {
 		scope, err := scanner.resolveNext(markup, opts...)
 		if err == io.EOF {
+			analysis.invalid = scanner.invalid
 			return analysis, nil
 		}
 		if err != nil {
