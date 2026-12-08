@@ -64,8 +64,10 @@ func TestScannerMarkup(t *testing.T) {
 			scraps += fmt.Sprintf("\n[%2d] -> %s", n, s)
 		}
 		n++
-		if n == 3 && s.bidiclz != bidi.PDI {
-			t.Errorf("expected scrap #3 to be PDI, is %v", s)
+		// No isolate precedes this combined markup: its PDI is an
+		// unmatched, zero-length neutral, followed by a genuine LRI.
+		if n == 3 && (s.bidiclz != cNI || s.l != 4 || s.r != 4) {
+			t.Errorf("expected scrap #3 to be a neutral at offset 4, is %v", s)
 		}
 		if n == 4 && s.bidiclz != bidi.LRI {
 			t.Errorf("expected scrap #4 to be LRI, is %v", s)

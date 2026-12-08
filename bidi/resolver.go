@@ -58,6 +58,7 @@ import (
 // locations; can be nil.
 // Unclosed LRI/RLI isolates end at the scope boundary (EOF or the first
 // non-ignored paragraph separator). Their controls remain non-rendering.
+// Unmatched PDI controls are non-rendering neutrals and do not end resolution.
 func ResolveParagraph(inp io.Reader, markup OutOfLineBidiMarkup, opts ...Option) *ResolvedLevels {
 	sc := newScanner(inp, markup, opts...)
 	p, err := newParser(sc) // TODO create a global one and re-use it
@@ -102,8 +103,8 @@ func (p *parser) ResolveLevels() *ResolvedLevels {
 	p.pipe = make(chan scrap)
 	go p.sc.Scan(p.pipe)
 	defer func() {
-		// An unmatched PDI can end parsing before EOF. Drain the scanner
-		// through channel closure so no worker or trace call outlives resolution.
+		// Wait through channel closure so no scanner worker or trace call
+		// outlives resolution, including after the EOF scrap was received.
 		for range p.pipe {
 		}
 	}()
@@ -221,7 +222,9 @@ func (p *parser) pass1(startIRS int) bool {
 			}
 		}
 		tracer().Debugf("applying UAX#9 rule %s", rule.name)
-		rhs, jmp, newL := rule.action(p.stack[p.sp:len(p.stack)])
+		// Actions replace only their matched LHS. Passing the buffered tail
+		// lets identity actions return lookahead as RHS and duplicate it.
+		rhs, jmp, newL := rule.action(p.stack[p.sp : p.sp+rule.lhsLen])
 		p.reduce(rule.lhsLen, rhs, startIRS)
 		if newL {
 			bd16 := p.sc.findBD16ForPos(p.stack[p.sp].l)
@@ -272,7 +275,7 @@ func (p *parser) pass2(startIRS int) {
 			rule = shortrule
 		}
 		tracer().Debugf("applying UAX#9 rule %s", rule.name)
-		rhs, jmp, _ := rule.action(p.stack[p.sp:len(p.stack)])
+		rhs, jmp, _ := rule.action(p.stack[p.sp : p.sp+rule.lhsLen])
 		p.reduce(rule.lhsLen, rhs, startIRS)
 		p.sp = max(0, p.sp+jmp) // avoid jumping left of 0
 	}

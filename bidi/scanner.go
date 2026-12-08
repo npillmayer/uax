@@ -151,8 +151,8 @@ func (sc *bidiScanner) Scan(pipe chan<- scrap) {
 					current.bidiclz = bidi.R
 				}
 			}
-			if isisolate(current) { // if last character is PDI
-				sc.handleIsolatingRunSwitch(current)
+			if isisolate(current) {
+				current = sc.handleIsolatingRunSwitch(current)
 			}
 			// An empty scope has no current scrap. Posting its cNULL value
 			// would signal EOF twice and leave the second send blocked.
@@ -195,7 +195,7 @@ func (sc *bidiScanner) Scan(pipe chan<- scrap) {
 		if current.bidiclz == cNULL || current.bidiclz != lookahead.bidiclz || isbracket(current) || isisolate(current) {
 			if current.bidiclz != cNULL { // if the current scrap is not the initial null scrap
 				if isisolate(current) {
-					sc.handleIsolatingRunSwitch(current)
+					current = sc.handleIsolatingRunSwitch(current)
 				}
 				sc.post(current, pipe) // put current on channel
 			}
@@ -345,12 +345,28 @@ func isisolate(s scrap) bool {
 	return false
 }
 
-func (sc *bidiScanner) handleIsolatingRunSwitch(s scrap) {
+// handleIsolatingRunSwitch updates scanner nesting and returns the delimiter
+// to post. Only matched PDIs may reach the parser as IRS terminators.
+func (sc *bidiScanner) handleIsolatingRunSwitch(s scrap) scrap {
 	if s.bidiclz == bidi.PDI {
 		// re-establish outer BD16 handler
-		if len(sc.IRSStack) == 0 {
+		if len(sc.IRSStack) <= 1 { // the root is not an explicit isolate
 			tracer().Debugf("bidi scanner found non-paired PDI at position %d", s.l)
-			return
+			// X6a: an unmatched PDI leaves the current scope intact. It
+			// participates in neutral resolution, but its source bytes must
+			// remain non-rendering even when the NI merges with visible text.
+			// Store the original control in an empty child, using a synthetic
+			// zero-length opener to retain the usual child-sequence invariant.
+			// This is storage only: it does not push a scanner/parser context.
+			opening := s
+			opening.r = opening.l
+			opening.bidiclz = bidi.LRI
+			if s.e() == bidi.R {
+				opening.bidiclz = bidi.RLI
+			}
+			s.children = [][]scrap{{opening, s}}
+			s.bidiclz = cNI
+			return s
 		}
 		sc.bd16.lastpos = s.l
 		sc.IRSStack = sc.IRSStack[:len(sc.IRSStack)-1] // pop current IRS level
@@ -359,7 +375,7 @@ func (sc *bidiScanner) handleIsolatingRunSwitch(s scrap) {
 			sc.bd16 = sc.IRS[tos]
 		}
 		tracer().Debugf("bidi scanner read PDI, switch back to outer IRS at %d", sc.bd16.firstpos)
-		return
+		return s
 	}
 	tracer().Debugf("bidi scanner handleIsolatingRunSwitch(%v | %v)", s, s.context)
 	// establish new BD16 handler
@@ -371,6 +387,7 @@ func (sc *bidiScanner) handleIsolatingRunSwitch(s scrap) {
 	sc.IRS[s.l] = sc.bd16
 	sc.IRSStack = append(sc.IRSStack, s.l)
 	tracer().Debugf("bidi scanner: new IRS with position %d, nesting level is %d", sc.bd16.firstpos, len(sc.IRSStack)-1)
+	return s
 }
 
 func (sc *bidiScanner) findBD16ForPos(pos charpos) *bracketPairHandler {
