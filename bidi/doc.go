@@ -1,65 +1,53 @@
 /*
-Package bidi will implement a variant of the Unicode UAX#9 Bidirectional Algorithm.
-It is not fully standards-conforming, but good enough for practical purposes.
+Package bidi resolves text directions and returns source intervals for bidi
+layout. Clients retain the source text and perform shaping, line breaking,
+glyph placement and mirroring. Positions are UTF-8 byte offsets and intervals
+are half-open.
 
-Unicode Annex UAX#9 presents an algorithm to identify directional runs within
-texts. The algorithm deals with characters and character runs, which UAX#9
-maps to Bidi character classes. Bidi classes are then grouped according to
-certain rules to determine writing directions. The algorithm is not perfect and
-there are some cases where manual overriding will be necessary to produce correct
-output, but it is good enough for many real-life cases.
+# Layout clients
 
-This package will interpret some of the Bidi algorithm's rules a bit differently
-than a strict adhering to the standard would require, the reason being that we
-postulate some general requirements which make it hard to conform to the standard
-100%. The main general requirement is a restriction of the mode of access for the
-input text: We operate on an `io.Reader` and do not buffer the characters read from
-it. As a consequence, we will never travel backwards over characters and will never
-read a character twice. However, some parts of the UAX#9 algorithm are presented
-as operations on “look-behinds,” or as setting properties per character (Bidi class,
-embedding level) or as a multi-pass approach. This package employs strategies borrowed
-from parsing theory to arrive at the same results as the original UAX#9 algorithm.
+Use [Analyze] for a complete layout input, which may contain multiple bidi
+scopes separated by preserved newlines. It resolves those scopes independently
+while returning one reusable [Analysis]. Use [Analysis.LogicalSegments] for
+style intersection and shaping, and [Analysis.Separators] to retain break tokens,
+including consecutive separators and CRLF.
 
-# Deviations from the Standard
+After choosing line breaks, call [Analysis.Line] to obtain independent working
+[ResolvedLevels] in original-input coordinates. Apply client-identified L1
+intervals with [ResolvedLevels.ApplyL1], then call [ResolvedLevels.Reorder].
+[Ordering] holds runs in left-to-right visual order. Visit each run's source
+intervals with Run.Segments(run.IsOpposite(LeftToRight)). Characters within each
+interval remain in logical order.
 
-This package implements UAX#9 in a way that is standards-conforming for
-“reasonable texts”, i.e. text produced by humans for humans. Deviations from the
-standard are confined to two areas of the standard: error handling and legacy
-formatting directives.
+Line extraction validates ranges, UTF-8 boundaries and CRLF boundaries.
+Cross-scope requests return a [ScopeBoundaryError]. Empty and separator-only
+lines are valid; layout remains responsible for creating their line boxes.
+Extraction and reordering do not mutate the aggregate analysis.
 
-As an example for error handling, the Bidi Annex postulates a clear maximum nesting
-level of bracket pairings (63 levels) per isolating run sequence. However, this package
-will ignore this boundary in a certain case when markers ending an isolating run
-sequence go missing. The only clients to ever recognize this deviation are most
-probably UAX#9 conformity tests.
+[DefaultDirection] supplies the base direction for every scope; it is not
+first-strong detection. [Analyze] returns errors for malformed UTF-8, input
+failures, oversized scopes and IgnoreParagraphSeparators(true).
 
-We do not implement legacy formatting directives, which the Annex calls
-“Explicit Directional Embedding and Override Formatting Characters”, i.e. the
-formatting directives LRE, RLE, LRO, RLO and PDF. Unicode recommends sticking
-to the more modern “Isolate Formatting Characters” LRI, RLI, FSI and PDI.
-This package will deal with isolate run sequences produced by isolate formatting
-characters (or external markup) only. The need to deal with legacy formatting
-characters may arise in the future, but currently I do not plan to implement them.
+# Single-scope clients
 
-# API
+[ResolveParagraph] preserves the lower-level single-scope API. By default it
+stops at and omits the first paragraph separator. Use a bounded reader rather
+than repeatedly invoking it on a shared stream. [ResolvedLevels.Split],
+[ResolvedLevels.ApplyL1] and [ResolvedLevels.Reorder] modify working data;
+[ResolvedLevels.Clone] preserves an independent copy. Aggregate clients instead
+extract fresh lines from their analysis.
 
-As the algorithms in this package will not copy any input characters, it leaves
-the burden to store the text to the calling client. This package will return
-Bidi runs as intervals of text positions, which means clients must be able to
-reproduce the text identified by text position. That's trivially true for text
-stored in a bytes buffer or string, but one can imagine other situations where
-this requirement involves some additional effort, like an input stream read from
-a file.
+# Limitations
 
-Attention: Work in progress, not yet fully functional.
-
-________________________________________________________________________________
+The package does not claim full UAX#9 conformance. Legacy embedding and override
+controls are unsupported; [RecognizeLegacy] has no effect. FSI is unsupported by
+reordering. [TestMode] is for synthetic examples, not ordinary text.
+Clients identify L1 intervals using original bidi classes. The package does not
+select line breaks or construct document paragraphs or vlists.
 
 # License
 
-Governed by a 3-Clause BSD license. License file may be found in the root
-folder of this module.
-
+Governed by the 3-Clause BSD license in the module root.
 Copyright Norbert Pillmayer <norbert@pillmayer.com>
 */
 package bidi

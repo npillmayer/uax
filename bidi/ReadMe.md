@@ -1,229 +1,185 @@
-## Unicode Bidirectional Algorithm
+# Using package `bidi`
 
-Package bidi will implement a variant of the
-[Unicode UAX#9 Bidirectional Algorithm](http://www.unicode.org/reports/tr9).
-It is not fully standards-conforming, but good enough for practical purposes.
+Import `github.com/npillmayer/uax/bidi` to analyze text directions and obtain
+source intervals in visual order. Keep the original text: the API returns
+positions, not shaped glyphs or copies of the text. All positions are **UTF-8
+byte offsets**, and intervals are half-open: `[from, to)`.
 
-Unicode Annex UAX#9 presents an algorithm to identify directional runs within
-texts. The algorithm deals with characters and character runs, which UAX#9
-maps to Bidi character classes. Bidi classes are then grouped according to
-certain rules to determine writing directions. The algorithm is not perfect and
-there are some cases where manual overriding will be necessary to produce correct
-output, but it is good enough for many real-life cases.
+## Choose an entry point
 
-### Deviations from the Standard
+| API | Use it when |
+|---|---|
+| `Analyze(reader, markup, options...) (*Analysis, error)` | Your layout input may contain multiple bidi scopes, such as preserved newlines in one document paragraph. Recommended for layout clients. |
+| `ResolveParagraph(reader, markup, options...) *ResolvedLevels` | You already have exactly one bidi scope and want the lower-level API. |
 
-This package will interpret some of the Bidi algorithm's rules a bit differently
-than a strict adhering to the standard would require, the reason being that we
-postulate some general requirements which make it hard to conform to the standard
-100%. The main general requirement is a restriction of the mode of access for the
-input text: We operate on an `io.Reader` and do not buffer the characters read from
-it. As a consequence, we will never travel backwards over characters and will never
-read a character twice. However, some parts of the UAX#9 algorithm are presented
-as operations on “look-behinds,” or as setting properties per character (Bidi class,
-embedding level) or as a multi-pass approach. This package employs strategies borrowed
-from parsing theory to arrive at the same results as the original UAX#9 algorithm.
+Pass `nil` for markup when no external isolate boundaries are needed.
+`DefaultDirection(bidi.RightToLeft)` selects RTL paragraph embedding (level 1);
+the default is LTR (level 0). This is an explicit choice, not first-strong
+character detection. `ParagraphDirection()` retrieves it from either result.
 
-That said, this package will implement UAX#9 in a way that conforms to the standard
-for “reasonable texts”, i.e. text produced by humans for humans. Deviation from the
-standard is confined to areas of the standard that deal with rather obscure border
-cases. As an example, the Bidi Annex postulates a clear maximum nesting level of
-bracket pairings (63 levels) per isolating run sequence. However, this package
-will ignore this boundary in a certain case when markers ending an isolating run
-sequence go missing. The only clients to ever recognize this deviation are most
-probably UAX#9 conformity tests.
+## Layout workflow
 
-There is one limitation, however, which ignores the standard in a relevant way:
-We do not implement legacy formatting directives, which the Annex calls
-“Explicit Directional Embedding and Override Formatting Characters”, i.e. the
-formatting directives LRE, RLE, LRO, RLO and PDF. Unicode recommends sticking
-to the more modern “Isolate Formatting Characters” LRI, RLI, FSI and PDI.
-This package will deal with isolate run sequences produced by isolate formatting
-characters (or external markup) only. The need to deal with legacy formatting
-characters may arise in the future, but currently I do not plan to implement them.
+1. Apply your document's whitespace processing, then call `Analyze` once.
+2. Intersect `analysis.LogicalSegments()` with font and style spans. Shape and
+   measure each resulting item with its resolved direction.
+3. Choose line breaks. Preserve `analysis.Separators()` as break tokens,
+   including consecutive separators; they are absent from shaping segments.
+4. Call `analysis.Line(from, to)` for each selected line. It returns independent
+   working levels in original-input coordinates.
+5. Call `line.ApplyL1(from, to)` for each client-identified L1 interval.
+6. Call `line.Reorder()`, then visit its runs and segments to place shaped text.
+7. Assemble your line boxes into your layout paragraph's vlist.
 
-### API
+The analysis remains reusable for another layout attempt. You do not need to
+clone it before extracting lines. Document paragraph boundaries, indentation,
+spacing, empty-line metrics and vlist assembly remain the client's responsibility.
 
-As the algorithms in this package will not copy any input characters, it leaves
-the burden to store the text to the calling client. This package will return
-Bidi runs as intervals of text positions, which means clients must be able to
-reproduce the text identified by text position. That's trivially true for text
-stored in a bytes buffer or string, but one can imagine other situations where
-this requirement involves some additional effort, like an input stream read from
-a file.
-
-Attention: Work in progress, not yet fully functional.
-
-### Using the package from a client
-
-Import `github.com/npillmayer/uax/bidi`. The module currently requires Go 1.27.4.
-The client owns the original text and supplies one paragraph at a time through
-an `io.Reader`. Keep that text available: the package returns positions, not
-copies of the text. All public text positions are **UTF-8 byte offsets**, with
-intervals expressed as `[from, to)`; they are not rune or grapheme indices.
-
-The intended processing sequence is:
-
-1. Call `ResolveParagraph(reader, markup, options...)` to obtain
-   `*ResolvedLevels`. Pass `nil` for `markup` when there are no external isolate
-   boundaries. The default paragraph direction is `LeftToRight`; use
-   `DefaultDirection(RightToLeft)` when the surrounding layout requires RTL.
-   This setting is explicit, rather than automatic first-strong detection.
-2. Range over `levels.LogicalSegments()` to get source-order byte intervals and
-   their resolved directions, including text inside nested isolates. Intersect
-   these intervals with the client's font/style spans, then shape and measure
-   the resulting items. This does not change `levels`; do not call `Split` at
-   style boundaries.
-3. Have the client's layout code choose line breaks from the measured items.
-   When a paragraph occupies
-   several lines, use `levels.Split(at, false)` to obtain the prefix and suffix
-   at a byte boundary, then continue splitting the suffix. With `false`, offsets
-   remain relative to the original paragraph. Choose valid text boundaries;
-   `Split` does not find break opportunities or check grapheme boundaries.
-4. Identify the intervals requiring rule L1 using the original bidi classes,
-   and call `line.ApplyL1(from, to)` for each interval. This includes trailing
-   whitespace and isolate controls, and separators with qualifying preceding
-   whitespace/controls. Include the final line, even without an explicit wrap.
-5. Call `Reorder()` on each line's resolved levels. If the paragraph is a single
-   line, apply L1 and reorder the result of `ResolveParagraph` directly. The returned
-   `*Ordering` exposes `Runs` in left-to-right visual order, each with a `Dir`
-   and a `Length` in bytes. A run
-   can contain several noncontiguous source intervals, so use its segment
-   iterator to retrieve text rather than deriving offsets from `Length`.
-6. For each run, range over `run.Segments(reverse)`. Each `Segment` contains
-   `Dir`, `From`, and `To`. The iterator only orders intervals; it does not
-   reverse the characters inside `text[segment.From:segment.To]`.
-   For the left-to-right output convention illustrated below, the documented
-   choice is `run.IsOpposite(bidi.LeftToRight)` for `reverse`.
-
-The client remains responsible for shaping, glyph placement, mirroring, and
-identifying the intervals requiring UAX#9 rule L1; `ApplyL1` performs the level
-reset. Pass each segment's logical
-text and direction to the appropriate shaping/rendering stage. A renderer that
-already performs paragraph bidi layout needs a different integration to avoid
-applying reordering twice. For a simple visual-text demonstration, reversing
-RTL text would need to preserve grapheme clusters; reversing UTF-8 bytes is
-incorrect, and reversing runes alone can detach combining marks.
-
-### Example: retrieve the segments of one mixed-direction line
-
-This complete program uses real Hebrew characters, without `TestMode`. It prints
-the information a client would pass to its rendering stage. `%+q` escapes
-non-ASCII characters so the output can be inspected without a terminal applying
-its own bidi display rules.
+## Example: analyze text and retained newlines
 
 ```go
-package main
-
-import (
-	"fmt"
-	"strings"
-
-	"github.com/npillmayer/uax/bidi"
-)
-
-func main() {
-	text := "Go אבג!"
-	levels := bidi.ResolveParagraph(
-		strings.NewReader(text), nil,
-		bidi.DefaultDirection(bidi.LeftToRight),
-	)
-
-	// This paragraph fits on one line, so no Split is needed.
-	order := levels.Reorder()
-	for _, run := range order.Runs {
-		for segment := range run.Segments(run.IsOpposite(bidi.LeftToRight)) {
-			part := text[segment.From:segment.To]
-			fmt.Printf("%s [%d:%d] %+q\n",
-				segment.Dir, segment.From, segment.To, part)
-			// Shape and draw part with direction segment.Dir here.
-		}
-	}
+text := "A\n\nB"
+analysis, err := bidi.Analyze(strings.NewReader(text), nil)
+if err != nil {
+    return err
+}
+for segment := range analysis.LogicalSegments() {
+    fmt.Printf("text [%d:%d] %q\n", segment.From, segment.To,
+        text[segment.From:segment.To])
+}
+for separator := range analysis.Separators() {
+    fmt.Printf("separator [%d:%d] %q\n", separator.From, separator.To,
+        text[separator.From:separator.To])
 }
 ```
 
 Output:
 
 ```text
-L2R [0:3] "Go "
-R2L [3:9] "\u05d0\u05d1\u05d2"
-L2R [9:10] "!"
+text [0:1] "A"
+text [3:4] "B"
+separator [1:2] "\n"
+separator [2:3] "\n"
 ```
 
-The Hebrew segment still contains its original logical character order. Its
-three letters occupy six bytes, which explains the interval `[3:9]`.
+`Len()` includes every source byte. Separator `Dir` is the paragraph direction.
+CRLF occupies one separator interval. Consecutive and trailing separators remain
+represented. A trailing separator does not automatically create an empty layout
+line; that is the client's decision. Empty input yields an empty analysis.
 
-### Inspecting results and supplying markup
-
-Before reordering, `ResolvedLevels.Range()` provides a Go range iterator over
-the outer resolved runs:
+## Example: wrapping and an empty line in one layout paragraph
 
 ```go
-for i, level := range levels.Range() {
-	// level.BidiClass has type golang.org/x/text/unicode/bidi.Class.
-	// level.From and level.To delimit a byte interval in the original text.
-	fmt.Printf("%d: class=%v [%d:%d]\n",
-		i, level.BidiClass, level.From, level.To)
+text := "Go אבג  דה\n\nB"
+analysis, err := bidi.Analyze(strings.NewReader(text), nil)
+if err != nil {
+    return err
+}
+// The line breaker chose a soft wrap at byte 11 and the mandatory breaks.
+// These L1 intervals are specific to this example's original characters.
+lines := []struct{ from, to, resetFrom uint64 }{
+    {0, 11, 9}, {11, 16, 15}, {16, 17, 16}, {17, 18, 18},
+}
+var paragraphLines []*bidi.Ordering
+for _, span := range lines {
+    line, err := analysis.Line(span.from, span.to)
+    if err != nil {
+        return err
+    }
+    if err := line.ApplyL1(span.resetFrom, span.to); err != nil {
+        return err
+    }
+    paragraphLines = append(paragraphLines, line.Reorder())
+}
+// Create four line boxes and assemble one vlist.
+// paragraphLines[2] has no runs, but still represents an empty layout line.
+```
+
+The first line's two trailing spaces are reset to LTR, placing them at its
+right-hand visual end. Its directional intervals are:
+
+| Bytes | Text | Direction |
+|---|---|---|
+| `[0, 3)` | `"Go "` | LTR |
+| `[3, 9)` | `"אבג"` | RTL |
+| `[9, 11)` | `"  "` | LTR |
+
+The final reset `[18, 18)` is an empty no-op. Extract the same intervals again
+from `analysis` for another independent layout attempt.
+
+## Rendering the resulting runs
+
+`Ordering.Runs` is in left-to-right visual order for either paragraph direction.
+Each run has `Dir` and `Length` (bytes). A run can contain noncontiguous source
+intervals; do not derive source offsets from its length.
+
+```go
+for _, run := range order.Runs {
+    for segment := range run.Segments(run.IsOpposite(bidi.LeftToRight)) {
+        part := text[segment.From:segment.To]
+        // Associate part and segment.Dir with the corresponding shaped glyphs.
+        _, _ = part, segment.Dir
+    }
 }
 ```
 
-Despite the name `Level`, this API exposes bidi classes and intervals, not
-numeric embedding levels. It includes synthetic, zero-length outer LRI/RLI and
-PDI delimiters and does not descend into nested isolates. Use
-`LogicalSegments()` for nested directions before line breaking, and `Reorder()`
-with the run segment iterators for output after line breaking.
-`DirectionAt(pos)` likewise examines outer intervals only and falls back to
-`LeftToRight` when no interval matches; it is not a complete nested-direction
-query.
+Intervals retain logical character order. The client handles shaping, glyph
+placement and mirroring. Do not reverse UTF-8 bytes or assume that reversing
+runes preserves grapheme clusters. Separators retained in an extracted line
+are omitted from logical shaping segments and visual runs.
 
-Use `levels.ParagraphDirection()` to retrieve the paragraph embedding direction:
-`LeftToRight` corresponds to level 0 and `RightToLeft` to level 1. This direction
-is independent of individual text runs and remains unchanged through `Clone`,
-`Split`, `ApplyL1`, and `Reorder`. Both parts returned by `Split` retain it.
+## Line validation and errors
 
-For directional boundaries supplied by external markup, pass an
-`OutOfLineBidiMarkup` callback to `ResolveParagraph`. It receives a byte position
-and should return `0` for no boundary, or one of `MarkupLRI`, `MarkupRLI`,
-`MarkupPDI`, `MarkupPDILRI`, and `MarkupPDIRLI`. These constants are the callback's
-encoding; do not return raw bidi class values. The inserted boundaries consume
-zero bytes, preserving offsets into the client's text.
+`Line(from, to)` accepts content-only intervals or intervals including their
+terminating separator. It rejects reversed/out-of-range intervals, UTF-8
+interiors, CRLF interiors and intervals crossing a bidi scope boundary.
 
-### Current implementation limits relevant to clients
+```go
+line, err := analysis.Line(from, to)
+if err != nil {
+    var crossing *bidi.ScopeBoundaryError
+    if errors.As(err, &crossing) {
+        fmt.Printf("line crosses boundary at byte %d\n", crossing.Boundary)
+    }
+    return err
+}
+// Apply L1 and reorder line here.
+_ = line
+```
 
-Treat resolution, splitting, L1 resets, and reordering as a consuming pipeline.
-`Split`, `ApplyL1`, and `Reorder` modify backing data. Copying their Go structs does not make
-independent snapshots. Use `ResolvedLevels.Clone()` to make an independent
-working copy before splitting or reordering. Inspect `Range()` and iterate
-`LogicalSegments()` on the original paragraph result.
+For `"A\n\nB"`, `[0, 2)`, `[2, 3)`, `[3, 4)` and `[0, 1)` are valid;
+`[0, 3)` crosses a boundary. Empty requests are valid at permitted endpoints,
+including EOF. At shared boundaries they use the following scope's base
+direction; at EOF they use the final scope's direction, or the supplied direction
+for empty input.
 
-`ResolvedLevels.LogicalSegments` and `Run.Segments` do not modify their backing
-data, including when `Run.Segments` iterates in reverse. Their iterators can be
-reused, and a range loop can stop early with `break`.
-The older `SegmentIterator` / `Next` / `Segment` API remains available for
-compatibility, but `SegmentIterator(true)` reverses the run's backing segment
-slice in place. Prefer `Segments` for new code, and avoid modifying a run while
-iterating over it.
+`Analyze` reports invalid UTF-8, reader failures and oversized scopes without
+returning a partial analysis. `IgnoreParagraphSeparators(true)` is rejected by
+`Analyze` because it conflicts with independent scope resolution.
 
-`Split` preserves the paragraph direction in both results and partitions nested
-isolates at the cut. An isolate continuing onto another line receives synthetic,
-zero-length boundary markers; these do not replay control bytes from an earlier
-line. `Split(at, true)` rebases the suffix and all of its nested isolates by
-subtracting `at`, for use with a separately sliced text buffer. Subsequent cuts
-on that suffix must use its rebased coordinates. With `false`, keep using
-original paragraph offsets.
+## Selecting L1 intervals
 
-Splitting empty levels returns two empty results. A cut at or before the start
-returns an empty prefix; a cut at or after the end returns an empty suffix.
-Empty results can be split again or reordered. Clients must still choose valid
-text boundaries: `Split` does not validate UTF-8 or grapheme boundaries.
+`ApplyL1` uses the line's paragraph embedding level, including inside nested
+isolates. Call it before `Reorder`, including on the final line when applicable.
+It does not identify eligible characters for you.
 
-By default, resolution stops at a paragraph separator. Supply a reader bounded
-to one paragraph rather than relying on its position afterward: the scanner
-may buffer ahead. `IgnoreParagraphSeparators(true)` treats separators as
-whitespace; it does not provide multi-paragraph layout. `TestMode(true)` is for
-algorithm tests: it treats uppercase letters as RTL and `>`, `<`, `=` as isolate
-markers. Leave it off for normal text. `RecognizeLegacy` has no effect, and FSI
-is not yet supported by the reordering implementation.
+Using the **original bidi classes**, select segment/paragraph separators and
+sequences of whitespace (`WS`) and isolate controls (`LRI`, `RLI`, `FSI`, `PDI`)
+preceding those separators or the line end. Internal tabs may require additional
+intervals. A separator already has base direction; including it in a reset is
+harmless. Multiple or overlapping calls are supported.
+
+To inspect an original character class, use the same Unicode lookup dependency:
+
+```go
+import unicodebidi "golang.org/x/text/unicode/bidi"
+
+props, _ := unicodebidi.LookupRune(' ')
+class := props.Class() // unicodebidi.WS
+```
+
+`ApplyL1` validates interval bounds but cannot validate character boundaries or
+eligibility without the text. Reversed/out-of-range intervals return an error
+without mutation. Empty intervals within the line's bounds are no-ops.
 
 ### Interaction with Text Shaping
 
@@ -257,7 +213,10 @@ import (
 
 func main() {
 	text := "one two THREE FOUR FIVE"
-	levels := bidi.ResolveParagraph(strings.NewReader(text), nil, bidi.TestMode(true))
+	analysis, err := bidi.Analyze(strings.NewReader(text), nil, bidi.TestMode(true))
+	if err != nil {
+		panic(err)
+	}
 	styles := []struct {
 		from, to uint64
 		font     string
@@ -266,7 +225,7 @@ func main() {
 		{14, 18, "bold"},
 		{18, uint64(len(text)), "regular"},
 	}
-	for segment := range levels.LogicalSegments() {
+	for segment := range analysis.LogicalSegments() {
 		for _, style := range styles {
 			from := max(segment.From, style.from)
 			to := min(segment.To, style.to)
@@ -296,214 +255,71 @@ advances so the line breaker and renderer can refer back to the original text.
 If the shaper also requires uniform script or language, subdivide these items
 at those boundaries as well.
 
-`LogicalSegments()` leaves the resolved paragraph intact. Style boundaries
-create shaping items; they do not require `levels.Split`. Once the line breaker
-has selected actual line boundaries, split the resolved paragraph, apply L1 to
-the client-identified intervals, and call `Reorder()` on each resulting line.
-`Run.Segments()` then identifies the source
-intervals to associate with the shaped output for that line.
 
-For larger inputs, the intersection can use a single forward scan of the two
-ordered interval lists instead of the nested loops shown here.
+## External directional markup
 
-To support repeated layout attempts, keep the original resolved paragraph and
-clone it once per attempt. For the text above, a line breaker might select byte
-offset 14 (before "FOUR") on its first attempt and 18 (after "FOUR") on another:
+An `OutOfLineBidiMarkup` callback returns `0` or `MarkupLRI`, `MarkupRLI`,
+`MarkupPDI`, `MarkupPDILRI`, or `MarkupPDIRLI` for a byte position. These are
+markup constants, not raw Unicode class values. Markup consumes no source bytes.
 
-```go
-for _, breakpoint := range []uint64{14, 18} {
-	working := levels.Clone()
-	firstLine, secondLine := working.Split(breakpoint, false)
-	if breakpoint == 14 {
-		// In this example, the space at byte 13 ends the first line.
-		if err := firstLine.ApplyL1(13, 14); err != nil {
-			panic(err)
-		}
-	}
-	// Neither the break at 18 nor the final line has trailing L1 characters.
-	firstOrder := firstLine.Reorder()
-	secondOrder := secondLine.Reorder()
-	// Use firstOrder and secondOrder to place the shaped text for this attempt.
-	_, _ = firstOrder, secondOrder
-}
-// levels.LogicalSegments() is still available for another shaping/layout pass.
-```
+With `Analyze`, callback positions refer to the whole input, including scope
+starts. Literal Unicode isolate controls terminate at scope boundaries. If CSS
+markup continues across a boundary, its owner must supply closing and reopening
+markup there. Supply markup against the same input coordinates used for styles.
 
-`Clone()` copies the embedding direction and the entire nested isolate tree.
-Its time and memory cost is proportional to the stored scraps and child slices;
-it does not copy the client's text, fonts, or shaped glyphs. It copies the current
-state, so cloning after `Reorder()` does not recover the original logical order.
-Resolve again if the text or directional markup changes. Cloning preserves the
-original result; the client remains responsible for choosing valid line breaks.
+## Single-scope compatibility API
 
-### Applying L1 after Line Wrapping
-
-[Rule L1 of UAX#9](https://www.unicode.org/reports/tr9/#L1) resets selected
-characters to the **paragraph embedding level** before reordering each line.
-The client identifies the affected intervals using the original `Bidi_Class`
-values: segment and paragraph separators, sequences of whitespace (`WS`) and/or
-isolate controls (`LRI`, `RLI`, `FSI`, `PDI`) preceding those separators, and such
-sequences at the end of the line. The resolved directions alone cannot identify
-these characters. A line may need several calls, including for an internal tab
-(a segment separator). The final line needs the same treatment as wrapped lines.
-
-Call `line.ApplyL1(from, to)` after splitting and before `Reorder()`. The interval
-is half-open and uses UTF-8 **byte** positions, not a count of characters. With
-`Split(at, false)`, retain paragraph-relative positions. After `Split(at, true)`,
-use rebased positions on the suffix. The client chooses valid character
-boundaries; the package has no text with which to check them or L1 eligibility.
-
-In an RTL paragraph, reset intervals use the RTL paragraph level. This also
-works inside nested isolates: the reset interval is removed from the enclosing
-isolates' reordering, while unaffected text keeps its embedding context. Actual
-isolate controls remain excluded from `LogicalSegments()`.
-
-`ApplyL1` mutates the working levels. Repeated or overlapping calls have the
-same effect as resetting the union of their intervals. Reversed or out-of-range
-intervals return an error without changing the receiver; an empty interval
-within its bounds is a no-op. Empty levels with no stored positions accept
-`[0, 0)` only. Keep an original `Clone` source for subsequent layout attempts;
-neither cloning nor another reset undoes a previous reset or reordering.
-
-#### Example: resetting trailing spaces
-
-Suppose `"Go אבג  דה"` wraps immediately after the two spaces following
-`"אבג"`. Those spaces must be reset to the paragraph's LTR embedding level
-before reordering the first line. In a function returning an error:
+`ResolveParagraph` remains available for known single-scope input:
 
 ```go
-text := "Go אבג  דה"
-levels := bidi.ResolveParagraph(strings.NewReader(text), nil)
-
-lineEnd := uint64(len("Go אבג  ")) // byte 11
-resetFrom := uint64(len("Go אבג")) // byte 9
-
-first, rest := levels.Clone().Split(lineEnd, false)
-
-// Reset only the trailing spaces: [9, 11).
-if err := first.ApplyL1(resetFrom, lineEnd); err != nil {
-    return err
-}
-
-firstOrder := first.Reorder()
-
-// The final line contains only "דה", so no L1 reset is needed.
-restOrder := rest.Reorder()
-// Use firstOrder and restOrder to place the shaped text for each line.
-```
-
-The first line's resulting directions are:
-
-| Byte interval | Text | Direction |
-|---|---|---|
-| `[0, 3)` | `"Go "` | LTR |
-| `[3, 9)` | `"אבג"` | RTL |
-| `[9, 11)` | `"  "` | LTR |
-
-The trailing spaces therefore appear at the **right-hand visual end** of this
-LTR line.
-
-The client identifies the interval using the original character classes. All
-positions are **UTF-8 byte offsets**; `Split(..., false)` keeps them relative to
-the original paragraph. `Clone()` preserves the original levels for another
-layout attempt.
-
-### Analyzing multiple bidi scopes
-
-Use `Analyze` when one layout input can contain multiple bidi paragraphs, such
-as preserved newlines inside a single document paragraph. It reads through EOF,
-resolves scopes independently, and returns one `*Analysis`. The existing
-`ResolveParagraph` API retains its single-scope behavior.
-
-```go
-text := "A\n\nB"
-analysis, err := bidi.Analyze(strings.NewReader(text), nil,
+levels := bidi.ResolveParagraph(strings.NewReader(text), nil,
     bidi.DefaultDirection(bidi.LeftToRight))
-if err != nil {
-    return err
-}
-for segment := range analysis.LogicalSegments() {
-    // Intersect this input-relative interval with styles, then shape/measure.
-    part := text[segment.From:segment.To]
-    _, _ = part, segment.Dir
-}
-for separator := range analysis.Separators() {
-    // Preserve this break token in the layout input, including empty lines.
-    // The layout layer decides which line boxes and vlists to construct.
-    _, _ = separator.From, separator.To
-}
+working := levels.Clone()
+first, rest := working.Split(breakpoint, false)
+// Apply L1 to the appropriate intervals in first before reordering.
+order := first.Reorder()
+_, _ = rest, order
 ```
 
-The logical text intervals are `[0, 1)` and `[3, 4)`; the separator intervals
-are `[1, 2)` and `[2, 3)`. All positions refer to the original input, including
-markup callback positions. Separators have a `Dir` equal to the paragraph base
-direction and are excluded from shaping segments. Isolate controls are also
-excluded from shaping segments. CRLF occupies one separator interval;
-consecutive separators and a trailing separator are preserved without adding a
-phantom scope after EOF.
+By default it stops at and omits the first paragraph separator. Bound its reader
+to the intended scope: buffering can read ahead. Do not repeatedly call it on a
+shared reader to discover scopes; use `Analyze`.
 
-`analysis.Len()` includes every source byte. `analysis.ParagraphDirection()`
-returns the supplied base direction, including for empty input. Both iterators
-are reusable, support early exit, and expose values without mutable level data.
-The client retains the original text. Scope contents are buffered one at a time
-during resolution, and the existing per-scope 32-bit position limit applies.
+`Split(at, false)` preserves positions. `Split(at, true)` rebases the suffix;
+subsequent operations on that suffix must use the rebased coordinates. Empty
+input yields empty parts, and cuts outside the range yield an empty part at the
+appropriate side. The caller chooses valid character/grapheme boundaries.
 
-`Analyze` returns an error and no partial result for invalid UTF-8, reader
-failures or oversized scopes. `IgnoreParagraphSeparators(true)` is rejected;
-separating scopes is part of this API's contract. CSS continuation markup must
-be supplied at scope boundaries by the markup owner; literal Unicode isolates
-do not continue across separators.
+`Split`, `ApplyL1`, and `Reorder` consume or modify working levels. Use `Clone`
+to preserve them; copying the Go struct is insufficient. Cloning after reordering
+does not restore logical order. In contrast, `Analysis.Line` already returns an
+independent result, so the aggregate workflow needs no preliminary clone.
 
-Use `analysis.Line(from, to)` after line breaking to extract independent working
-levels in original-input coordinates. It validates ranges and UTF-8 boundaries,
-rejects endpoints inside CRLF, and returns `*bidi.ScopeBoundaryError` when a
-request crosses a scope boundary. The error's `Boundary` field identifies the
-first crossed boundary and can be inspected with `errors.As`.
+`IgnoreParagraphSeparators(true)` on the legacy API converts separators to
+whitespace and allows directional influence across them. It is not a substitute
+for multi-scope analysis inside one layout paragraph.
 
-A line may include its terminating separator or omit it. Separators retain the
-base embedding direction but are omitted from logical shaping segments and
-visual runs. Empty requests are valid, including at EOF. At a shared boundary,
-an empty line uses the following scope's direction; at EOF it uses the final
-scope's direction, or the supplied direction for empty input.
+## Inspection and client-visible limits
 
-Extraction does not apply L1. Apply client-identified L1 intervals and reorder
-only the extracted working result. Each extraction is independent, so neither
-`Clone` nor reanalysis is needed for another layout attempt. See
-[the shared contract](../doc/BIDI-PARAGRAPHS.md).
+- `LogicalSegments()` descends into isolates and omits their controls. Adjacent
+  equal-direction segments need not merge. Intersect them with style spans
+  rather than calling `Split` at style changes.
+- `ResolvedLevels.Range()` reports outer classes and intervals, including
+  synthetic delimiters; these are not numeric embedding levels.
+- `DirectionAt(pos)` examines outer intervals only and defaults to LTR when
+  unmatched. Use `ParagraphDirection()` for the paragraph's base direction.
+- Logical-segment, separator and `Run.Segments` iterators are reusable and allow
+  early exit. Do not mutate their backing objects during traversal.
+- The older `SegmentIterator(true)` reverses backing segments in place. Prefer
+  `Run.Segments` for new code.
+- Legacy embedding/override controls (`LRE`, `RLE`, `LRO`, `RLO`, `PDF`) are not
+  supported; `RecognizeLegacy` has no effect. FSI is not supported by reordering.
+  The package does not claim full UAX#9 conformance.
+- `TestMode(true)` is for examples/tests using uppercase Latin letters as RTL
+  and `>`, `<`, `=` as isolate markers. Leave it off for ordinary input.
+- Each analyzed scope is limited to 32-bit byte length; public aggregate and
+  extracted-line positions use 64-bit offsets.
 
-### Example: one layout paragraph with wrapping and empty lines
-
-For `"Go אבג  דה\n\nB"`, suppose the line breaker wraps after the two spaces at
-byte 11, in addition to the mandatory breaks. The resulting lines are `[0, 11)`,
-`[11, 16)`, `[16, 17)`, and `[17, 18)`:
-
-```go
-analysis, err := bidi.Analyze(strings.NewReader("Go אבג  דה\n\nB"), nil)
-if err != nil {
-    return err
-}
-lines := []struct{ from, to, resetFrom uint64 }{
-    {0, 11, 9}, {11, 16, 15}, {16, 17, 16}, {17, 18, 18},
-}
-var paragraphLines []*bidi.Ordering
-for _, span := range lines {
-    line, err := analysis.Line(span.from, span.to)
-    if err != nil {
-        return err
-    }
-    if err := line.ApplyL1(span.resetFrom, span.to); err != nil {
-        return err
-    }
-    paragraphLines = append(paragraphLines, line.Reorder())
-}
-// Create four line boxes from paragraphLines and assemble one vlist.
-// The third ordering has no runs: layout still supplies an empty line's metrics.
-```
-
-The reset intervals above are specific to this text. General clients identify
-them from original bidi classes. The final empty reset `[18, 18)` is a no-op.
-All offsets stay relative to the original input, including in returned run
-segments. The analysis retains invalid line-endpoint positions (UTF-8
-continuation bytes and CRLF interiors) for validation, without retaining a
-second source-text copy. Internal positions are 64-bit to support extracted
-lines beyond the first 4 GiB of aggregate input.
+The examples above use `strings`, `fmt`, and (for error inspection) `errors` from
+the standard library. Snippets using `return err` belong in a function returning
+an error. Executable examples are included in the package's example tests.
