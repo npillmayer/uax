@@ -88,3 +88,23 @@ resets all resolution state by construction. Internal levels remain local to
 the scope; the aggregate API must translate them in PR 2. Invalid UTF-8 and reader
 errors are reported by this new internal path rather than silently truncating
 input. The current per-scope 32-bit position limit still applies.
+
+## PR 2: aggregate analysis
+
+`Analyze(io.Reader, OutOfLineBidiMarkup, ...Option) (*Analysis, error)` resolves
+all scopes and returns one analysis object. Its public surface is:
+
+- `Len() uint64`: total input bytes, including controls and separators.
+- `ParagraphDirection() Direction`: the supplied direction used by every scope.
+- `LogicalSegments() iter.Seq[Segment]`: input-relative shaping intervals.
+- `Separators() iter.Seq[Separator]`: source separator intervals and base direction.
+
+Scope-level results remain private. Iterators yield values, allow early exit
+and independent traversals, and do not mutate analysis state. No aggregate
+reordering or line extraction is exposed in PR 2.
+
+`IgnoreParagraphSeparators(true)` is rejected explicitly. Invalid UTF-8, reader
+errors and oversized scopes return an error without a partial analysis. The
+caller retains the source text; this stage stores resolved levels and separator
+metadata, not a second complete source-text copy. PR 3 must add any character-
+boundary information needed to validate line requests.

@@ -407,3 +407,54 @@ The client identifies the interval using the original character classes. All
 positions are **UTF-8 byte offsets**; `Split(..., false)` keeps them relative to
 the original paragraph. `Clone()` preserves the original levels for another
 layout attempt.
+
+### Analyzing multiple bidi scopes
+
+Use `Analyze` when one layout input can contain multiple bidi paragraphs, such
+as preserved newlines inside a single document paragraph. It reads through EOF,
+resolves scopes independently, and returns one `*Analysis`. The existing
+`ResolveParagraph` API retains its single-scope behavior.
+
+```go
+text := "A\n\nB"
+analysis, err := bidi.Analyze(strings.NewReader(text), nil,
+    bidi.DefaultDirection(bidi.LeftToRight))
+if err != nil {
+    return err
+}
+for segment := range analysis.LogicalSegments() {
+    // Intersect this input-relative interval with styles, then shape/measure.
+    part := text[segment.From:segment.To]
+    _, _ = part, segment.Dir
+}
+for separator := range analysis.Separators() {
+    // Preserve this break token in the layout input, including empty lines.
+    // The layout layer decides which line boxes and vlists to construct.
+    _, _ = separator.From, separator.To
+}
+```
+
+The logical text intervals are `[0, 1)` and `[3, 4)`; the separator intervals
+are `[1, 2)` and `[2, 3)`. All positions refer to the original input, including
+markup callback positions. Separators have a `Dir` equal to the paragraph base
+direction and are excluded from shaping segments. Isolate controls are also
+excluded from shaping segments. CRLF occupies one separator interval;
+consecutive separators and a trailing separator are preserved without adding a
+phantom scope after EOF.
+
+`analysis.Len()` includes every source byte. `analysis.ParagraphDirection()`
+returns the supplied base direction, including for empty input. Both iterators
+are reusable, support early exit, and expose values without mutable level data.
+The client retains the original text. Scope contents are buffered one at a time
+during resolution, and the existing per-scope 32-bit position limit applies.
+
+`Analyze` returns an error and no partial result for invalid UTF-8, reader
+failures or oversized scopes. `IgnoreParagraphSeparators(true)` is rejected;
+separating scopes is part of this API's contract. CSS continuation markup must
+be supplied at scope boundaries by the markup owner; literal Unicode isolates
+do not continue across separators.
+
+This is the analysis stage of the multi-scope API. Aggregate line extraction is
+planned for the next implementation stage; do not concatenate scope levels or
+use one resolved scope to reorder text across a separator. See
+[the shared contract](../doc/BIDI-PARAGRAPHS.md).

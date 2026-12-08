@@ -11,7 +11,7 @@ import (
 
 // scopeInput owns the buffered reader for the entire input. A scope boundary
 // never closes or replaces that reader, even if it has read ahead into a later
-// scope. Text is buffered one scope at a time; no public aggregate API yet.
+// scope. Text is buffered one scope at a time for aggregate analysis.
 type scopeInput struct {
 	reader *bufio.Reader
 	offset uint64
@@ -81,7 +81,7 @@ func (input *scopeInput) next() (result scannedScope, err error) {
 	}
 }
 
-// resolvedScope is the internal hand-off to the future aggregate analysis.
+// resolvedScope is the internal hand-off to aggregate analysis.
 // Levels use scope-local positions; source boundaries use input-wide positions.
 // Separators are metadata rather than shaping text, and have the base direction
 // returned by levels.ParagraphDirection().
