@@ -315,7 +315,11 @@ func (p *parser) parseIRS(startIRS int) ([]scrap, int, int) {
 	var result []scrap
 	if len(p.spIRS) > 1 { // if not at top level isolating run sequence
 		ni := scrap{ // prepare a reduce action [IRS scraps] ⇒ [cNI]
-			bidiclz:  cNI,
+			bidiclz: cNI,
+			// The isolate is a neutral in its enclosing sequence. Keep that
+			// sequence's embedding direction for N2; a zero context would
+			// silently give outer neutrals LTR direction after an RTL opener.
+			context:  p.stack[p.spIRS[len(p.spIRS)-2]].context,
 			l:        p.stack[startIRS].l,
 			r:        p.stack[startIRS+runlen-1].r,
 			children: [][]scrap{copyStackSegm(p.stack, startIRS, runlen)},

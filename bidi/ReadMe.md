@@ -306,6 +306,13 @@ independent result, so the aggregate workflow needs no preliminary clone.
 whitespace and allows directional influence across them. It is not a substitute
 for multi-scope analysis inside one layout paragraph.
 
+When an isolate is reduced to a neutral in its enclosing sequence, that neutral
+retains the enclosing embedding direction for N2. In particular, an LTR isolate
+at byte zero in an RTL scope must not pull the following outer space into LTR
+ordering. The same rule applies to nested isolates and scopes after separators;
+regressions cover literal and external controls. `Analyze` honors external
+markup at byte zero, unlike the legacy entry point.
+
 ## Inspection and client-visible limits
 
 - `LogicalSegments()` descends into isolates and omits their controls. Adjacent
