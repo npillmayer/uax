@@ -347,11 +347,19 @@ func TestIRSLoner(t *testing.T) {
 	defer teardown()
 	tracing.Select("uax.bidi").SetTraceLevel(tracing.LevelError)
 	//
-	reader := strings.NewReader("hel<lo WORLD")
+	const text = "hel<lo WORLD"
+	reader := strings.NewReader(text)
 	levels := ResolveParagraph(reader, nil, TestMode(true))
-	fmt.Printf("resulting levels = %s\n", levels)
-	if len(levels.scraps) != 4 || levels.scraps[1].bidiclz != bidi.L {
-		t.Errorf("expected levels to be L + R, is '%v'", levels.scraps)
+	if len(levels.scraps) != 3 || levels.scraps[1].bidiclz != bidi.L || len(levels.scraps[1].children) != 1 {
+		t.Fatalf("expected an outer L scrap retaining the unclosed isolate, got %v", levels.scraps)
+	}
+	child := levels.scraps[1].children[0]
+	end := child[len(child)-1]
+	if end.bidiclz != bidi.PDI || end.l != charpos(len(text)) || end.r != end.l {
+		t.Fatalf("expected zero-length closing PDI at EOF, got %v", end)
+	}
+	if got := l1Visual(text, levels.Reorder()); got != "helDLROW lo" {
+		t.Fatalf("unclosed isolate visual=%q, want %q", got, "helDLROW lo")
 	}
 }
 

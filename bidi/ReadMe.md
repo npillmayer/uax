@@ -66,6 +66,13 @@ CRLF occupies one separator interval. Consecutive and trailing separators remain
 represented. A trailing separator does not automatically create an empty layout
 line; that is the client's decision. Empty input yields an empty analysis.
 
+An LRI or RLI without a matching PDI extends to the end of its bidi scope,
+including at EOF. The resolver retains its nesting and closes it internally
+with a zero-length marker, without inserting bytes into the source. Literal
+openers remain omitted from both logical shaping segments and visual runs,
+including for nested or empty unclosed isolates. The same scope-end closure
+applies to unclosed external LRI/RLI markup and to `ResolveParagraph`.
+
 ## Example: wrapping and an empty line in one layout paragraph
 
 ```go

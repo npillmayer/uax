@@ -56,6 +56,8 @@ import (
 //
 // markup may be provided to inform the resolver about out-of-line Bidi delimiter
 // locations; can be nil.
+// Unclosed LRI/RLI isolates end at the scope boundary (EOF or the first
+// non-ignored paragraph separator). Their controls remain non-rendering.
 func ResolveParagraph(inp io.Reader, markup OutOfLineBidiMarkup, opts ...Option) *ResolvedLevels {
 	sc := newScanner(inp, markup, opts...)
 	p, err := newParser(sc) // TODO create a global one and re-use it
@@ -98,11 +100,17 @@ func newParser(sc *bidiScanner) (*parser, error) {
 // ResolveLevels starts the parse and returns resolved levels for the input-text.
 func (p *parser) ResolveLevels() *ResolvedLevels {
 	p.pipe = make(chan scrap)
-	go p.sc.Scan(p.pipe)                    // start the scanner which will process input characters
+	go p.sc.Scan(p.pipe)
+	defer func() {
+		// An unmatched PDI can end parsing before EOF. Drain the scanner
+		// through channel closure so no worker or trace call outlives resolution.
+		for range p.pipe {
+		}
+	}()
 	initial := p.sc.initialOuterScrap(true) // initial pseudo-IRS delimiter
 	tracer().Infof("bidi resolver: initial run starts with %v, context = %v", initial, initial.context)
 	p.stack = append(p.stack, initial) // start outer-most stack with syntetic IRS delimiter
-	runs, _, _, _ := p.parseIRS(0)     // parse paragraph as outer isolating run sequence
+	runs, _, _ := p.parseIRS(0)        // parse paragraph as outer isolating run sequence
 	end := runs[len(runs)-1].r         // we append a PDI at the end of the result
 	runs = append(runs, scrap{
 		l:       end,
@@ -226,20 +234,7 @@ func (p *parser) pass1(startIRS int) bool {
 }
 
 func (p *parser) applySubIRS(startIRS int) int {
-	rhs, startSubIRS, runlen, ok := p.parseIRS(p.sp)
-	if !ok {
-		// we do not repair and backtrack if unclosed IRS
-		irs := p.stack[startSubIRS]
-		tracer().Infof("bidi resolver detected an unclosed isolate run sequence at %d", irs.l)
-		tracer().Errorf("bidi resolver won't adhere to UAX#9 for unclosed isolate run sequences")
-		if runlen == 0 { // should at least contain IRS start delimiter
-			panic("sub-IRS is void; internal inconsistency")
-		}
-		p.sp = startSubIRS              // jump back to start of “IRS match”
-		rhs[0].bidiclz = cNI            // make LRI/RLI an NI
-		p.reduce(runlen, rhs, startIRS) // insert the complete sub-sequence
-		return max(startIRS, p.sp-2)
-	}
+	rhs, startSubIRS, runlen := p.parseIRS(p.sp)
 	// received a cNI with IRS as single child
 	p.sp = startSubIRS // jump back to start of “IRS match”
 	p.reduce(runlen, rhs, startIRS)
@@ -287,40 +282,35 @@ func (p *parser) passed(c bidi.Class) bool {
 	return p.sp > 0 && p.stack[p.sp-1].bidiclz == c
 }
 
-// parseIRS parses an isolating run sequence (IRS). If everything works out well
-// the sub-IRS is delimited by LRI…PDI or RLI…PDI. In these cases the result of the
-// sub-IRS will be attached to a NI-scrap, with the sub-IRS as a child. The calling
+// parseIRS parses an isolating run sequence (IRS), delimited by LRI…PDI or RLI…PDI.
+// A nested sequence is attached to a NI-scrap, with the sub-IRS as a child. The calling
 // (outer) IRS will just see the NI, backtrack 2 steps and re-resolve from there.
 //
-// In cases where the closing PDI for an isolating run sequence is missing, pass 1
-// will return !ok. In those cases, the UAX#9 standard would require us to drop the
-// loner LRI/RLI and backtrack, re-evalutating the context starting at the beginning
-// of the outer IRS. However, I will not follow the standard in this respect. For a
-// discussion of why this is, please refer to the ReadMe of the github repo.
-func (p *parser) parseIRS(startIRS int) ([]scrap, int, int, bool) {
+// A missing PDI is represented by a zero-length closing marker at the scope end.
+// This retains the opener's control identity and the nested directional context
+// without inserting source bytes. Each recursive invocation closes its own level.
+func (p *parser) parseIRS(startIRS int) ([]scrap, int, int) {
 	p.spIRS = append(p.spIRS, startIRS) // put start of isolating run sequence on IRS stack
 	tracer().Debugf("------ pass 1 (%d) ------", len(p.spIRS))
 	tracer().Debugf("starting pass 1 with stack %v", p.stack[startIRS:])
 	ok := p.pass1(startIRS + 1) // start after IRS delimiter
+	if !ok && len(p.spIRS) > 1 {
+		// UAX#9 X8 terminates isolates at paragraph end. Turning the opener
+		// into NI instead would merge its bytes into ordinary shaping text.
+		end := p.stack[len(p.stack)-1].r
+		p.stack = append(p.stack, scrap{l: end, r: end, bidiclz: bidi.PDI})
+	}
 	tracer().Debugf("--------- (%d) ----------", len(p.spIRS))
 	tracer().Debugf("STACK = %v", p.stack)
-	if ok || len(p.spIRS) == 1 {
-		tracer().Debugf("------ pass 2 (%d) ------", len(p.spIRS))
-		p.pass2(startIRS)
-		tracer().Debugf("--------- (%d) ----------", len(p.spIRS))
-	}
-	// Handling of unclosed IRSs according to UAX has been abondened.
-	// else if len(p.spIRS) > 1 { // IRS has been terminated by EOF instead of PDI
-	// 	// merge scanner IRS and repair bracket contexts
-	// 	T().Debugf("IRS nesting level=%d", len(p.spIRS))
-	// 	panic("not yet implemented: merge scanner IRS and repair bracket contexts")
-	// }
+	tracer().Debugf("------ pass 2 (%d) ------", len(p.spIRS))
+	p.pass2(startIRS)
+	tracer().Debugf("--------- (%d) ----------", len(p.spIRS))
 
 	//T().Debugf("pass 2 left: %d … %d (sp)", startIRS, p.sp)
 	// calculate reduce-parameters for IRS “action”
 	runlen := p.sp - startIRS
 	var result []scrap
-	if ok && len(p.spIRS) > 1 { // if not at top level isolating run sequence
+	if len(p.spIRS) > 1 { // if not at top level isolating run sequence
 		ni := scrap{ // prepare a reduce action [IRS scraps] ⇒ [cNI]
 			bidiclz:  cNI,
 			l:        p.stack[startIRS].l,
@@ -333,7 +323,7 @@ func (p *parser) parseIRS(startIRS int) ([]scrap, int, int, bool) {
 		result = p.stack[startIRS:]
 	}
 	p.spIRS = p.spIRS[:len(p.spIRS)-1] // pop this nested isolating run sequence
-	return result, startIRS, runlen, ok
+	return result, startIRS, runlen
 }
 
 // matchRulesLHS will match a sequence of scraps laying on the stack to left hand

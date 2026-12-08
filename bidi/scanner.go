@@ -3,10 +3,6 @@ package bidi
 // Notes:
 // - Input reader will in most cases be a cord reader
 // - implement Implicit Directional Formatting Characters 	LRM, RLM, ALM
-// - If a IRS turns out to have no matching PDI and should be treated as NI,
-//   nestend IRS levels must be unified and stored bracket pairs must be
-//   corrected. parser will stop IRS after pass 1 and return false
-//   Remark: I will not implement this as I consider it a waste of time
 // - B Paragraph Separator   PARAGRAPH SEPARATOR, appropriate Newline Functions,
 //                           higher-level protocol paragraph determination
 // - TODO remove several safety panics, as soon as package is stable
@@ -158,8 +154,11 @@ func (sc *bidiScanner) Scan(pipe chan<- scrap) {
 			if isisolate(current) { // if last character is PDI
 				sc.handleIsolatingRunSwitch(current)
 			}
-			sc.post(current, pipe) // use lookahead as current scrap and put it onto pipe
-			sc.stop(pipe)          // then send quit signal to parser
+			// An empty scope has no current scrap. Posting its cNULL value
+			// would signal EOF twice and leave the second send blocked.
+			if current.bidiclz != cNULL {
+				sc.post(current, pipe)
+			}
 			break
 		}
 
@@ -218,6 +217,9 @@ func (sc *bidiScanner) Scan(pipe chan<- scrap) {
 		}
 	}
 	tracer().Infof("stopped bidi scanner")
+	// EOF allows the parser to return and its caller to reconfigure tracing.
+	// Complete all scanner trace calls before publishing that signal.
+	sc.stop(pipe)
 }
 
 func (sc *bidiScanner) post(s scrap, pipe chan<- scrap) {
